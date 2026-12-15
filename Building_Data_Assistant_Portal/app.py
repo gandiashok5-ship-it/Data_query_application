@@ -60,22 +60,28 @@ def search(g,term,limit=30):
    if len(out)>=limit: break
  return out
 def llm_query(question,g):
+ endpoint=os.getenv("OPENAI_BASE_URL","https://api.openai.com/v1/chat/completions")
  key=os.getenv("OPENAI_API_KEY")
- if not key:return None,"No LLM API key configured; used local dataset search."
- prefixes="\\n".join(f"{p}: <{ns}>" for p,ns in g.namespaces())
- types="\\n".join(f"- {n}: {c}" for n,c in type_counts(g))
- entities="\\n".join("- "+human(s)+" | "+str(s) for s in list(set(g.subjects()))[:100])
- body={"model":os.getenv("OPENAI_MODEL","gpt-4o-mini"),"temperature":0,"messages":[{"role":"system","content":"Generate only a read-only SPARQL SELECT query for the uploaded RDF building graph. Use only supplied prefixes/entities/types. No Markdown, no SERVICE, no update operations. Include LIMIT 100."},{"role":"user","content":f"Question: {question}\\nPrefixes:\\n{prefixes}\\nTypes:\\n{types}\\nEntities:\\n{entities}"}]}
- req=urllib.request.Request(os.getenv("OPENAI_BASE_URL","https://api.openai.com/v1/chat/completions"),data=json.dumps(body).encode(),headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"})
+ if not key:return None,"LLM API key is not configured."
+ prefixes="\n".join(f"{p}: <{ns}>" for p,ns in g.namespaces())
+ types="\n".join(f"- {n}: {c}" for n,c in type_counts(g))
+ entities="\n".join("- "+human(s)+" | "+str(s) for s in list(set(g.subjects()))[:100])
+ triples="\n".join(f"- {s.n3()} {p.n3()} {o.n3()}" for s,p,o in sorted(g,key=lambda t:tuple(map(str,t)))[:200])
+ body={"model":os.getenv("OPENAI_MODEL","gpt-4o-mini"),"temperature":0,"messages":[{"role":"system","content":"Generate exactly one read-only SPARQL SELECT query for the uploaded RDF building graph. Use only supplied prefixes, entities, predicates, and relationships. Do not invent predicates or relationships. No explanation or Markdown. No SERVICE or update operations. Include LIMIT 100."},{"role":"user","content":f"Question: {question}\nPrefixes:\n{prefixes}\nTypes:\n{types}\nEntities:\n{entities}\nGraph triples:\n{triples}"}]}
+ req=urllib.request.Request(endpoint,data=json.dumps(body).encode(),headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"})
  try:
-  with urllib.request.urlopen(req,timeout=45) as r: q=json.loads(r.read())["choices"][0]["message"]["content"].strip()
-  q=re.sub(r"^```(?:sparql)?\\s*|\\s*```$","",q,flags=re.I)
+  with urllib.request.urlopen(req,timeout=45) as r: response=json.loads(r.read())["choices"][0]["message"]["content"].strip()
+  start=re.search(r"(?i)\bSELECT\b",response)
+  if not start:return None,"LLM did not return a SPARQL SELECT query."
+  q=response[start.start():].strip()
+  limit=re.search(r"(?i)\bLIMIT\s+\d+\b",q)
+  if limit:q=q[:limit.end()]
   return q,None
- except Exception as e:return None,"LLM request failed; local search used instead: "+str(e)
+ except Exception as e:return None,"LLM request failed: "+str(e)
 def execute(g,q):
  q=q.strip()
- if not re.search(r"(?is)\\bSELECT\\b",q) or re.search(r"(?i)\\b(INSERT|DELETE|LOAD|CLEAR|DROP|CREATE|MOVE|COPY|ADD|SERVICE)\\b",q): raise ValueError("Only read-only SELECT queries are allowed; SERVICE and updates are blocked.")
- if "LIMIT" not in q.upper():q+="\\nLIMIT 100"
+ if not re.search(r"(?is)\bSELECT\b",q) or re.search(r"(?i)\b(INSERT|DELETE|LOAD|CLEAR|DROP|CREATE|MOVE|COPY|ADD|SERVICE)\b",q): raise ValueError("Only read-only SELECT queries are allowed; SERVICE and updates are blocked.")
+ if "LIMIT" not in q.upper():q+="\nLIMIT 100"
  r=g.query(q); cols=[str(v) for v in r.vars]; rows=[]
  for row in r:
   rows.append({cols[i]:human(row[i]) if row[i] is not None else "" for i in range(len(cols))})
@@ -91,13 +97,24 @@ def upload():
  f=request.files.get("dataset")
  if not f or not f.filename:return jsonify(error="Choose a dataset file first."),400
  ext=os.path.splitext(f.filename)[1].lower(); fm={".ttl":"turtle",".turtle":"turtle",".rdf":"xml",".xml":"xml",".nt":"nt",".n3":"n3"}
- if ext not in fm:return jsonify(error="Supported files: .ttl, .turtle, .rdf, .xml, .nt, .n3"),400
+ ambiguous_exts={"",".owl",".bin",".brick"}
+ if ext not in fm and ext not in ambiguous_exts:return jsonify(error="Unsupported file extension. Use a Brick/RDF file (.ttl, .turtle, .brick, .bin, .owl, or no extension), or .rdf, .xml, .nt, .n3."),400
  import tempfile
  path=None
  try:
   with tempfile.NamedTemporaryFile(suffix=ext,delete=False) as t:path=t.name;f.save(path)
-  new=Graph();new.parse(path,format=fm[ext])
-  if not len(new):return jsonify(error="No RDF triples found in file."),400
+  formats=[fm[ext]] if ext in fm else ["xml","turtle","n3","nt"]
+  new=None; parse_errors=[]
+  for rdf_format in formats:
+   candidate=Graph()
+   try:candidate.parse(path,format=rdf_format)
+   except Exception as e:
+    parse_errors.append(str(e));continue
+   if len(candidate):
+    new=candidate;break
+  if new is None:
+   if parse_errors:raise ValueError("Could not parse file as a supported RDF format: "+parse_errors[-1])
+   return jsonify(error="No RDF triples found in file."),400
   G=new;NAME=os.path.basename(f.filename);LOADED=True
   gr=groups(G)
   return jsonify(message="Dataset loaded successfully.",dataset_name=NAME,stats=stats(G),groups={k:len(v) for k,v in gr.items()},types=type_counts(G))
@@ -143,17 +160,38 @@ def ask():
   if wants_list and any(x in low for x in phrases):
    label="rooms and HVAC zones" if k=="spaces" else k
    return jsonify(answer=f"Here are the first {len(gr[k])} detected {label}. Classification is based on names and RDF types; verify the types for your model.",rows=gr[k],stats=st)
+ if not os.getenv("OPENAI_API_KEY"):
+  stop={"what","which","who","where","when","how","many","does","are","the","a","an","of","in","on","for","to","from","show","list","give","tell","me","about","all","data","dataset","building","information","please","can","you","have","has","and","with","related","available","this"}
+  tokens=[x.strip(".,?:;").lower() for x in re.sub(r"[^A-Za-z0-9_ .:-]"," ",q).split() if x.lower() not in stop and len(x)>1]
+  tokens.sort(key=len,reverse=True)
+  term=""; rows=[]
+  for token in tokens:
+   candidates=[token]
+   if token.endswith("ies") and len(token)>4:candidates.append(token[:-3]+"y")
+   elif token.endswith("s") and len(token)>3 and not token.endswith(("ss","us")):candidates.append(token[:-1])
+   for candidate in candidates:
+    candidate_rows=matching_components(G,(candidate,)) if wants_list else search(G,candidate)
+    if candidate_rows:
+     term,rows=candidate,candidate_rows;break
+   if term:break
+  if not term and tokens:term=tokens[0]
+  if wants_list and not rows:
+   answer="No matching components found in the uploaded dataset."
+  elif wants_list:
+   answer=f"Found {len(rows)} matching components for “{term}” in the uploaded dataset."
+  elif term:
+   answer=f"Found {len(rows)} triples matching “{term}” in the uploaded graph." if rows else f"No triples matching “{term}” were found in the uploaded graph."
+  else:
+   answer="No searchable terms were found in the question."
+  return jsonify(answer=answer,rows=rows,note="Using local component/triple search; configure OPENAI_API_KEY for generated SPARQL queries.",stats=st)
  sparql,note=llm_query(q,G)
  if sparql:
   try:
    cols,rows=execute(G,sparql)
    return jsonify(answer=f"Executed the LLM-generated query and returned {len(rows)} rows.",rows=rows,columns=cols,sparql=sparql,note="Results came from the uploaded graph.",stats=st)
-  except Exception as e:note="Generated query could not run: "+str(e)+". Fell back to local search."
- stop={"what","which","who","where","when","how","many","does","are","the","a","an","of","in","on","for","to","from","show","list","give","tell","me","about","all","data","dataset","building","information","please","can","you","have","has","and","with","related","available"}
- tokens=[x.strip(".,?:;") for x in re.sub(r"[^A-Za-z0-9_ .:-]"," ",q).split() if x.lower() not in stop and len(x)>1]
- tokens.sort(key=len,reverse=True); term=next((x for x in tokens if search(G,x,1)),tokens[0] if tokens else "")
- rows=search(G,term) if term else []
- return jsonify(answer=(f"Found {len(rows)} triples matching “{term}” in the uploaded graph. "+("Without an API key, this is keyword-based retrieval, not full LLM reasoning." if not os.getenv("OPENAI_API_KEY") else "")) if rows else "No matching components found in the uploaded dataset.",rows=rows,note=note,stats=st)
+  except Exception as e:
+   return jsonify(error="Generated query could not run: "+str(e),note=note,stats=st),400
+ return jsonify(error=note or "The LLM could not generate a valid SPARQL query.",stats=st),502
 @app.post("/api/query")
 def query():
  if not LOADED:return jsonify(error="Please upload a dataset first."),400
