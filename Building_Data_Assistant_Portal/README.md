@@ -13,20 +13,19 @@
 4. Upload `sample_building.ttl` first to test the portal. Then try an existing Brick `.ttl` model.
 
 ## Features
-- Upload `.ttl`, `.turtle`, `.rdf`, `.xml`, `.nt`, `.n3` files (max 20 MB).
+- Upload Brick/RDF files named `.ttl`, `.turtle`, `.brick`, `.bin`, `.owl`, or without an extension, plus `.rdf`, `.xml`, `.nt`, and `.n3` files (max 20 MB). Known extensions select their RDF syntax; `.brick`, `.bin`, `.owl`, and extensionless files are parsed by trying supported RDF syntaxes.
 - Shows RDF statistics and approximate groups for sensors, equipment and spaces.
-- Answers basic dataset overview/category questions and keyword searches.
+- Answers basic dataset overview/category questions and uses an OpenAI-compatible API for natural-language SPARQL generation.
 - Runs read-only SPARQL SELECT queries.
-- Optional LLM query generation through an OpenAI-compatible Chat Completions API.
 
-## Optional LLM connection
-Set the key in the terminal before running the app. Never add keys to frontend JavaScript or commit them to GitHub:
+## LLM API connection
+Set the API key in the terminal before running the app. Never add keys to frontend JavaScript or commit them to GitHub:
 ```powershell
 $env:OPENAI_API_KEY="your_api_key_here"
 $env:OPENAI_MODEL="gpt-4o-mini"
 python app.py
 ```
-For a compatible provider, optionally set `OPENAI_BASE_URL` to its chat completions endpoint. API access may cost money. Without a key, the portal still supports statistics, category listings, and keyword-based search, but it is not a full LLM.
+For a compatible provider, optionally set `OPENAI_BASE_URL` to its chat completions endpoint. API access may cost money. Without `OPENAI_API_KEY`, built-in category lookups and local keyword searches remain available; generated SPARQL queries require the key.
 
 ## Dataset links
 - Brick resources: https://brickschema.org/resources/
