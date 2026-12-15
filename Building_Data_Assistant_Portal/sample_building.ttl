@@ -1,0 +1,10 @@
+@prefix brick: <https://brickschema.org/schema/Brick#> .
+@prefix ex: <https://example.org/building#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ex:AHU1 a brick:Air_Handling_Unit ; rdfs:label "AHU1" ; brick:feeds ex:Zone101, ex:Zone102 .
+ex:Zone101 a brick:HVAC_Zone ; rdfs:label "Zone 101" ; brick:hasPoint ex:Zone101_Temperature .
+ex:Zone102 a brick:HVAC_Zone ; rdfs:label "Zone 102" ; brick:hasPoint ex:Zone102_Temperature .
+ex:Zone101_Temperature a brick:Zone_Air_Temperature_Sensor ; rdfs:label "Zone 101 Temperature Sensor" .
+ex:Zone102_Temperature a brick:Zone_Air_Temperature_Sensor ; rdfs:label "Zone 102 Temperature Sensor" .
+ex:VAV1 a brick:Variable_Air_Volume_Box ; rdfs:label "VAV1" ; brick:feeds ex:Zone101 .
